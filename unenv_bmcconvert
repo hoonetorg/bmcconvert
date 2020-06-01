@@ -1,0 +1,27 @@
+#!/bin/bash
+
+
+echo "Before:"
+function display() {
+for i in IN_ADDRESS IN_PORT IN_USERNAME IN_PASSWORD OUT_ADDRESS OUT_PROTOCOL OUT_USERNAME OUT_PASSWORD BMCCONVERT_EXTRA_OPTS; do
+  echo "$i: \'`export |grep $i`\'"
+done
+}
+
+display
+echo
+
+unset IN_ADDRESS
+unset IN_PORT
+unset IN_USERNAME
+unset IN_PASSWORD
+unset OUT_ADDRESS
+unset OUT_PROTOCOL
+unset OUT_USERNAME
+unset OUT_PASSWORD
+unset BMCCONVERT_EXTRA_OPTS
+
+echo "After:"
+display
+
+unset display

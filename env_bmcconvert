@@ -1,0 +1,15 @@
+#!/bin/bash
+
+if [ -n "$1" -a -f "$1" ]; then
+  . $1
+fi
+
+if [ -z "$IN_ADDRESS" ]; then echo -n 'IN_ADDRESS: '; read -s IN_ADDRESS; export IN_ADDRESS; fi
+if [ -z "$IN_PORT" ]; then echo -n 'IN_PORT: '; read -s IN_PORT; export IN_PORT; fi
+if [ -z "$IN_USERNAME" ]; then echo -n 'IN_USERNAME: '; read -s IN_USERNAME; export IN_USERNAME; fi
+if [ -z "$IN_PASSWORD" ]; then echo -n 'IN_PASSWORD: '; read -s IN_PASSWORD; export IN_PASSWORD; fi
+if [ -z "$OUT_ADDRESS" ]; then echo -n 'OUT_ADDRESS: '; read -s OUT_ADDRESS; export OUT_ADDRESS; fi
+if [ -z "$OUT_PROTOCOL" ]; then echo -n 'OUT_PROTOCOL: '; read -s OUT_PROTOCOL; export OUT_PROTOCOL; fi
+if [ -z "$OUT_USERNAME" ]; then echo -n 'OUT_USERNAME: '; read -s OUT_USERNAME; export OUT_USERNAME; fi
+if [ -z "$OUT_PASSWORD" ]; then echo -n 'OUT_PASSWORD: '; read -s OUT_PASSWORD; export OUT_PASSWORD; fi
+if [ -z "$BMCCONVERT_EXTRA_OPTS" ]; then echo -n 'BMCCONVERT_EXTRA_OPTS: '; read -s BMCCONVERT_EXTRA_OPTS; export BMCCONVERT_EXTRA_OPTS; fi

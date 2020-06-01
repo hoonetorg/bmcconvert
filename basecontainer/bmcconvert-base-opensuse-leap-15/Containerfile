@@ -1,0 +1,3 @@
+FROM opensuse/leap:15
+
+RUN zypper install -y python3-openwsman python3-pyghmi python3

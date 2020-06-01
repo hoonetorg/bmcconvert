@@ -1,0 +1,40 @@
+#!/bin/bash
+
+echo "Containerlist"
+podman container list --all -p
+echo
+
+STATE="`podman container exists bmcconvert-running| podman container inspect --format '{{.State.Status}}' bmcconvert-running`"
+if [ "$STATE" == "running" ]; then
+  echo "killing bmcconvert-running"
+  podman kill bmcconvert-running
+fi
+
+echo "Containerlist"
+podman container list --all -p
+echo
+
+if podman container exists bmcconvert-running; then
+  echo "removing bmcconvert-running"
+  podman rm bmcconvert-running 
+fi
+
+echo "Containerlist"
+podman container list --all -p
+echo
+
+echo "starting new bmcconvert-running"
+podman run --detach --restart always \
+  --name bmcconvert-running \
+  -p $IN_PORT:$IN_PORT/udp \
+  -e IN_ADDRESS="$IN_ADDRESS" \
+  -e IN_PORT="$IN_PORT" \
+  -e IN_USERNAME="$IN_USERNAME" \
+  -e IN_PASSWORD="$IN_PASSWORD" \
+  -e OUT_ADDRESS="$OUT_ADDRESS" \
+  -e OUT_PROTOCOL="$OUT_PROTOCOL" \
+  -e OUT_USERNAME="$OUT_USERNAME" \
+  -e OUT_PASSWORD="$OUT_PASSWORD" \
+  -e BMCCONVERT_EXTRA_OPTS="$BMCCONVERT_EXTRA_OPTS" \
+  bmcconvert:latest
+podman logs -f bmcconvert-running

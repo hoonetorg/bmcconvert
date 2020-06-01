@@ -1,0 +1,25 @@
+#!/bin/bash
+
+echo "Containerlist"
+podman container list --all -p
+echo
+
+STATE="`podman container exists bmcconvert-running| podman container inspect --format '{{.State.Status}}' bmcconvert-running`"
+if [ "$STATE" == "running" ]; then
+  echo "killing bmcconvert-running"
+  podman kill bmcconvert-running
+fi
+
+echo "Containerlist"
+podman container list --all -p
+echo
+
+if podman container exists bmcconvert-running; then
+  echo "removing bmcconvert-running"
+  podman rm bmcconvert-running
+fi
+
+echo "Containerlist"
+podman container list --all -p
+echo
+

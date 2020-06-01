@@ -1,0 +1,4 @@
+FROM centos:8
+
+RUN yum install -y centos-release-openstack-ussuri
+RUN yum --disablerepo \*rabbitmq\* install -y openwsman-python3 python3-pyghmi python3
