@@ -19,6 +19,9 @@ try:
 except ImportError:
         pass
 
+BMC_AWAKE_INTERVAL = 60
+BMC_AWAKE_CACHE = {}
+
 def awake_bmc(bmc_address):
     """Wake up BMC with ping
     """
@@ -96,7 +99,7 @@ def main():
 
     args = parser.parse_args()
     
-    awake_out_interface(out_address = args.out_address)
+    awake_bmc(bmc_address = args.out_address)
 
     get_out_power_state(out_address  = args.out_address,
             out_username = args.out_username,
