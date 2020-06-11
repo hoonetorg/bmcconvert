@@ -16,7 +16,7 @@ echo
 
 if podman container exists bmcconvert-running; then
   echo "removing bmcconvert-running"
-  podman rm bmcconvert-running
+  podman rm bmcconvert-running --force
 fi
 
 echo "Containerlist"
