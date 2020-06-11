@@ -573,11 +573,11 @@ class IpmiToAmt(ipmibmc.Bmc):
         
             LOG.debug('boot device after setting: {},'
                     'boot device for next boot {}'.format(
-                        self.ipmi_boot_device
+                        self.ipmi_boot_device,
                         ipmi_boot_device))
 
         else:
-            LOG.info('ipmi_boot_device already set to "{}" {}seconds ago for '
+            LOG.info('ipmi_boot_device already set to "{}" seconds ago for '
                     'out_address {}'.format(
                      diff_boot_change, 
                      self.out_address))
