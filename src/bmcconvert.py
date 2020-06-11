@@ -14,7 +14,9 @@
 
 ## IMPORTS
 import argparse
+
 import pyghmi.ipmi.bmc as ipmibmc
+import pyghmi.ipmi.command as ipmicommand
 import sys
 import logging
 import os
@@ -84,6 +86,8 @@ RET_SUCCESS = '0'
 
 _SOAP_ENVELOPE = 'http://www.w3.org/2003/05/soap-envelope'
 
+XML_NS_ENUMERATION = "http://schemas.xmlsoap.org/ws/2004/09/enumeration"
+
 CIM_PowerManagementService           = ('http://schemas.dmtf.org/wbem/wscim/1/'
                                         'cim-schema/2/'
                                         'CIM_PowerManagementService')
@@ -98,6 +102,12 @@ CIM_BootConfigSetting                = ('http://schemas.dmtf.org/wbem/wscim/'
 CIM_BootSourceSetting                = ('http://schemas.dmtf.org/wbem/wscim/'
                                         '1/cim-schema/2/CIM_BootSourceSetting')
 
+CIM_BootService                      = ('http://schemas.dmtf.org/wbem/wscim/'
+                                        '1/cim-schema/2/CIM_BootService')
+
+_ADDRESS = 'http://schemas.xmlsoap.org/ws/2004/08/addressing'
+_ANONYMOUS = 'http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous'
+_WSMAN = 'http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd'
 
 ## FUNCTIONS
 def awake_bmc(bmc_address):
@@ -205,6 +215,52 @@ class AmtClient(object):
         #        password = out_password)
 
 
+    def wsman_enumerate(self, resource_uri, options=None):
+        """Enumerate target server info
+
+        :param options: client options
+        :param resource_uri: a URI to an XML schema
+        :returns: XmlDoc object
+        """
+        if options is None:
+            options = pywsman.ClientOptions()
+
+        LOG.debug('\n    options = pywsman.ClientOptions()"\n'
+                  '    options(type: {})\n'
+                  '        {}\n\n'.format(
+                  type(options), pprint.pformat(options))) 
+        
+        doc = self.client.enumerate(options, None, resource_uri)
+        root = doc.root()
+        assert root is not None
+        context = root.find(XML_NS_ENUMERATION, "EnumerationContext" )
+        doc = self.client.pull( options , None, resource_uri, context.__str__())
+        assert doc is not None
+        root = doc.root()
+        assert root is not None
+        pullresp = root.find(XML_NS_ENUMERATION, "PullResponse" )
+        assert pullresp is not None
+        LOG.debug( '\nPull response:'
+                '\n{}'.format(
+                    pullresp.string() ))
+
+        LOG.debug('\n    parameters and result for "doc = self.client.enumerate'
+                  '(options, resource_uri)"\n'
+                  '    resource_uri(type: {})\n'
+                  '        {}\n'
+                  '    doc(type: {})\n'
+                  '        {}\n\n'.format(
+                  type(resource_uri), resource_uri, 
+                  type(doc), doc)) 
+
+        item = 'Fault'
+        fault = xml_find(doc, _SOAP_ENVELOPE, item)
+        if fault is not None:
+            LOG.error('Call to out BMC with URI {} failed: '
+                      'got Fault {}'.format(
+                      resource_uri, fault.text))
+            raise Exception
+        return doc
 
     def wsman_get(self, resource_uri, options=None):
         """Get target server info
@@ -266,6 +322,33 @@ class AmtClient(object):
         return doc
 
 class IpmiToAmt(ipmibmc.Bmc):
+    #default,none    
+    #network,pxe    
+    #hd,disk     
+    #safe,safe        
+    #optical,cdrom            
+    #setup,bios
+    BOOT_DEVICE_MAP_NUM = {
+        'default': 0x0,
+        'network': 4,
+        'hd': 8,
+        'safe': 0xc,
+        'optical': 0x14,
+        'setup': 0x18,
+    }
+    
+    BOOT_DEVICE_MAP_IPMI_AMT = {
+        'network': 'Intel(r) AMT: Force PXE Boot',
+        'hd': 'Intel(r) AMT: Force Hard-drive Boot',
+        'optical': 'Intel(r) AMT: Force CD/DVD Boot',
+    }
+
+    AMT_MAX_ATTEMPTS = 5
+    AMT_ACTION_WAIT = 1
+
+    AMT_ACTION_INTERVAL = 60
+    AMT_ACTION_CACHE = {}
+
     """
     Class for converting IPMI requests to AMT requests
     
@@ -298,24 +381,222 @@ class IpmiToAmt(ipmibmc.Bmc):
 
         self.out_address = out_address
 
-        self.AMT_MAX_ATTEMPTS = 5
-        self.AMT_ACTION_WAIT = 1
-
-        self.AMT_ACTION_INTERVAL = 60
-        self.AMT_ACTION_CACHE = {}
-
+        self.ipmi_boot_device = 'default'
 
     def get_boot_device(self):
 
+        # we only get the possible boot devices for the next boot with this query
+        #awake_bmc(self.out_address)
+        #namespace = CIM_BootSourceSetting 
+        #try:
+        #    doc = self.client.wsman_enumerate(namespace)
+        #except Exception as e:
+        #    LOG.exception("Failed to get power state for out_address {} "
+        #                  "with error: {}.".format(
+        #                  self.out_address, e))
+
+        LOG.debug('boot device name: {}'.format(
+            self.ipmi_boot_device))
+        
+        try:
+            ipmi_boot_device_num = self.BOOT_DEVICE_MAP_NUM[self.ipmi_boot_device]
+            LOG.info('ipmi_boot_device_num: {}'.format(
+                ipmi_boot_device_num))
+            return ipmi_boot_device_num
+        except Exception as e:
+            LOG.exception('Failed: ipmi_boot_device: "{}" not in BOOT_DEVICE_MAP_NUM, error "{}"'.format(
+                self.ipmi_boot_device,
+                e))
+            raise Exception
+            return 0
+
+    def _generate_change_boot_order_input(self, amt_boot_device):
+        """Generate Xmldoc as change_boot_order input.
+    
+        This generates a Xmldoc used as input for _set_boot_device_order.
+    
+        :param amt_boot_device: the boot device.
+        :returns: Xmldoc.
+        """
+        method_input = "ChangeBootOrder_INPUT"
+        namespace = CIM_BootConfigSetting
+        doc = pywsman.XmlDoc(method_input)
+        root = doc.root()
+        root.set_ns(namespace)
+    
+        child = root.add(namespace, 'Source', None)
+        child.add(_ADDRESS, 'Address', _ANONYMOUS)
+    
+        grand_child = child.add(_ADDRESS, 'ReferenceParameters', None)
+        grand_child.add(_WSMAN, 'ResourceURI', CIM_BootSourceSetting)
+        g_grand_child = grand_child.add(_WSMAN, 'SelectorSet', None)
+        g_g_grand_child = g_grand_child.add(_WSMAN, 'Selector', amt_boot_device)
+        g_g_grand_child.attr_add(_WSMAN, 'Name', 'InstanceID')
+        return doc
+     
+    def _set_boot_device_order(self, ipmi_boot_device):
+        """Set boot device order configuration of AMT Client.
+    
+        :param ipmi_boot_device: the boot device
+        :raises: Exception
+        """
+
         awake_bmc(self.out_address)
 
-        return self.bootdevice
+        amt_boot_device = self.BOOT_DEVICE_MAP_IPMI_AMT[ipmi_boot_device]
+
+        LOG.debug('\namt_boot_device(type {}):\n'
+                '    {}'.format(
+                    type(amt_boot_device), amt_boot_device))
+    
+        doc = self._generate_change_boot_order_input(amt_boot_device)
+
+        LOG.debug('\ndoc(type {}):\n'
+                '    {}'.format(
+                    type(doc), doc))
+    
+        method = 'ChangeBootOrder'
+    
+        options = pywsman.ClientOptions()
+        options.add_selector('InstanceID', 'Intel(r) AMT: Boot Configuration 0')
+    
+        try:
+            client_doc = self.client.wsman_invoke(
+                    options, 
+                    CIM_BootConfigSetting,
+                    method, 
+                    doc)
+        except Exception as e:
+            LOG.exception("Failed to set ipmi_boot_device {} ({}) for out_address {} "
+                          "with error: {}.".format(
+                          ipmi_boot_device, amt_boot_device, self.out_address, e))
+            raise Exception
+
+        else:
+            LOG.info("Completed: set ipmi_boot_device {} ({}) for out_address {}".format(
+                     ipmi_boot_device, amt_boot_device, self.out_address))
+    
+    def _generate_enable_boot_config_input(self):
+        """Generate Xmldoc as enable_boot_config input.
+    
+        This generates a Xmldoc used as input for enable_boot_config.
+    
+        :returns: Xmldoc.
+        """
+        method_input = "SetBootConfigRole_INPUT"
+        namespace = CIM_BootService
+        doc = pywsman.XmlDoc(method_input)
+        root = doc.root()
+        root.set_ns(namespace)
+    
+        child = root.add(namespace, 'BootConfigSetting', None)
+        child.add(_ADDRESS, 'Address', _ANONYMOUS)
+    
+        grand_child = child.add(_ADDRESS, 'ReferenceParameters', None)
+        grand_child.add(_WSMAN, 'ResourceURI', CIM_BootConfigSetting)
+        g_grand_child = grand_child.add(_WSMAN, 'SelectorSet', None)
+        g_g_grand_child = g_grand_child.add(_WSMAN, 'Selector',
+                                            'Intel(r) AMT: Boot Configuration 0')
+        g_g_grand_child.attr_add(_WSMAN, 'Name', 'InstanceID')
+        root.add(namespace, 'Role', '1')
+        return doc
+    
+    def _enable_boot_config(self):
+        """Enable boot configuration of AMT Client.
+    
+        :raises: Exception
+        """
+
+        awake_bmc(self.out_address)
+
+        doc = self._generate_enable_boot_config_input()
+
+        LOG.debug('\ndoc(type {}):\n'
+                '    {}'.format(
+                    type(doc), doc))
+    
+        method = 'SetBootConfigRole'
+
+        options = pywsman.ClientOptions()
+        options.add_selector('Name', 'Intel(r) AMT Boot Service')
+
+        try:
+            client_doc = self.client.wsman_invoke(
+                    options, 
+                    CIM_BootService,
+                    method, 
+                    doc)
+
+        except Exception as e:
+            LOG.exception("Failed to enable boot config for out_address {} "
+                          "with error: {}.".format(
+                          self.out_address, e))
+            raise Exception
+
+        else:
+            LOG.info("Completed: enable boot config for out_address {}".format(
+                     self.out_address))
+
+    def _set_boot_device(self, ipmi_boot_device):
+        now = time.time()
+        last_boot_change = self.AMT_ACTION_CACHE.get('ipmi_boot_device', 0)
+        diff_boot_change = now - last_boot_change
+
+        LOG.info('\nAMT_ACTION_CACHE\n'
+                '    {}\n'.format(
+                    pprint.pformat(self.AMT_ACTION_CACHE,
+                        )))
+
+        LOG.info('Last ipmi_boot_device change was {}. '
+                'Compared to {} the difference is {}seconds.'.format(
+                    last_boot_change,
+                    now,
+                    diff_boot_change))
+
+        if diff_boot_change > self.AMT_ACTION_INTERVAL:
+
+            LOG.debug('target boot device: {}'.format(
+                ipmi_boot_device))
+            LOG.debug('boot device before setting: {}'.format(
+                self.ipmi_boot_device))
+        
+        
+            if (type(ipmi_boot_device) in  [ str ]
+                    and ipmi_boot_device in ipmicommand.boot_devices):
+                self._set_boot_device_order(ipmi_boot_device = ipmi_boot_device)
+                self._enable_boot_config()
+                # we cannot set boot device persistent, only for next boot
+                #self.ipmi_boot_device = ipmi_boot_device
+                self.AMT_ACTION_CACHE['ipmi_boot_device'] = now
+            else:
+                raise Exception
+        
+            LOG.debug('boot device after setting: {},'
+                    'boot device for next boot {}'.format(
+                        self.ipmi_boot_device
+                        ipmi_boot_device))
+
+        else:
+            LOG.info('ipmi_boot_device already set to "{}" {}seconds ago for '
+                    'out_address {}'.format(
+                     diff_boot_change, 
+                     self.out_address))
+
+    def _set_boot_device_and_dont_wait(self, ipmi_boot_device):
+        try:
+            self._set_boot_device(ipmi_boot_device = ipmi_boot_device)
+        except Exception:
+            LOG.warning("out BMC set ipmi_boot_device {} for out_address {} "
+                        "failed.".format(
+                        ipmi_boot_device, self.out_address))
+            raise Exception
+
+        LOG.info("Completed: boot device change request "
+                 "to out_address {} for ipmi_boot_device {}".format(
+                 self.out_address, ipmi_boot_device))
 
     def set_boot_device(self, bootdevice):
-
-        awake_bmc(self.out_address)
-
-        self.bootdevice = bootdevice
+        self._set_boot_device_and_dont_wait(ipmi_boot_device=bootdevice)
 
     def cold_reset(self):
         # reset BMC not target system
@@ -348,10 +629,6 @@ class IpmiToAmt(ipmibmc.Bmc):
 
     def _generate_power_action_input(self, action):
         method_input = "RequestPowerStateChange_INPUT"
-        address = 'http://schemas.xmlsoap.org/ws/2004/08/addressing'
-        anonymous = ('http://schemas.xmlsoap.org/ws/2004/08/addressing/'
-                     'role/anonymous')
-        wsman = 'http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd'
         namespace = CIM_PowerManagementService
     
         doc = pywsman.XmlDoc(method_input)
@@ -360,14 +637,14 @@ class IpmiToAmt(ipmibmc.Bmc):
         root.add(namespace, 'PowerState', action)
     
         child = root.add(namespace, 'ManagedElement', None)
-        child.add(address, 'Address', anonymous)
+        child.add(_ADDRESS, 'Address', _ANONYMOUS)
     
-        grand_child = child.add(address, 'ReferenceParameters', None)
-        grand_child.add(wsman, 'ResourceURI', CIM_ComputerSystem)
+        grand_child = child.add(_ADDRESS, 'ReferenceParameters', None)
+        grand_child.add(_WSMAN, 'ResourceURI', CIM_ComputerSystem)
     
-        g_grand_child = grand_child.add(wsman, 'SelectorSet', None)
-        g_g_grand_child = g_grand_child.add(wsman, 'Selector', 'ManagedSystem')
-        g_g_grand_child.attr_add(wsman, 'Name', 'Name')
+        g_grand_child = grand_child.add(_WSMAN, 'SelectorSet', None)
+        g_g_grand_child = g_grand_child.add(_WSMAN, 'Selector', 'ManagedSystem')
+        g_g_grand_child.attr_add(_WSMAN, 'Name', 'Name')
         return doc
 
     def _set_power_state(self, switch_state):
@@ -376,6 +653,11 @@ class IpmiToAmt(ipmibmc.Bmc):
         last_power_switch = self.AMT_ACTION_CACHE.get(switch_state, 0)
         diff_power_switch = now - last_power_switch
   
+        LOG.info('\nAMT_ACTION_CACHE\n'
+                '    {}\n'.format(
+                    pprint.pformat(self.AMT_ACTION_CACHE,
+                        )))
+
         LOG.info('Last Power switch of state "{}" was {}. '
                 'Compared to {} the difference is {}seconds.'.format(
                     switch_state, 
@@ -387,18 +669,19 @@ class IpmiToAmt(ipmibmc.Bmc):
 
             awake_bmc(self.out_address)
 
-            method = 'RequestPowerStateChange'
-            options = pywsman.ClientOptions()
-            options.add_selector(
-                    'Name', 
-                    'Intel(r) AMT Power Management Service')
-
             doc = self._generate_power_action_input(switch_state)
-            
+
             LOG.debug('\ndoc(type {}):\n'
                     '    {}'.format(
                         type(doc), doc))
              
+            method = 'RequestPowerStateChange'
+
+            options = pywsman.ClientOptions()
+            options.add_selector(
+                    'Name', 
+                    'Intel(r) AMT Power Management Service')
+            
             try:
                 client_doc = self.client.wsman_invoke(
                         options, 
